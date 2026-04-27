@@ -373,7 +373,7 @@ class Model:
 
         return asyncio.run(go())
 
-    def log_prob(self, unconstrained_parameters: Sequence[float], adjust_transform: bool = True) -> float:
+    def log_prob(self, unconstrained_parameters: np.ndarray, adjust_transform: bool = True) -> np.ndarray | float:
         """Calculate the log probability of a set of unconstrained parameters.
 
         Arguments:
@@ -388,22 +388,28 @@ class Model:
             function in stan::model.
 
         """
-        payload = {
-            "data": self.data,
-            "unconstrained_parameters": unconstrained_parameters,
-            "adjust_transform": adjust_transform,
-        }
+        is_nested_sequence = isinstance(unconstrained_parameters[0], Sequence | np.ndarray)
+        if not is_nested_sequence:
+            unconstrained_parameters = [unconstrained_parameters]
 
         async def go():
             async with stan.common.HttpstanClient() as client:
-                resp = await client.post(f"/{self.model_name}/log_prob", json=payload)
-                if resp.status != 200:
-                    raise RuntimeError(resp.json())
-                return resp.json()["log_prob"]
+                ret = np.empty(len(unconstrained_parameters))
+                for sample_idx in range(len(unconstrained_parameters)):
+                    payload = {
+                        "data": self.data,
+                        "unconstrained_parameters": list(unconstrained_parameters[sample_idx]),
+                        "adjust_transform": adjust_transform,
+                    }
+                    resp = await client.post(f"/{self.model_name}/log_prob", json=payload)
+                    if resp.status != 200:
+                        raise RuntimeError(resp.json())
+                    ret[sample_idx] = resp.json()["log_prob"]
+                return ret
+        ret = asyncio.run(go())
+        return ret if is_nested_sequence else ret[0]
 
-        return asyncio.run(go())
-
-    def grad_log_prob(self, unconstrained_parameters: Sequence[float]) -> float:
+    def grad_log_prob(self, unconstrained_parameters: np.ndarray) -> np.ndarray | float:
         """Calculate the gradient of the log posterior evaluated at
            the unconstrained parameters.
 
@@ -418,19 +424,69 @@ class Model:
             The unconstrained parameters are passed to the log_prob_grad
             function in stan::model.
         """
-        payload = {
-            "data": self.data,
-            "unconstrained_parameters": unconstrained_parameters,
-        }
+        is_nested_sequence = isinstance(unconstrained_parameters[0], Sequence | np.ndarray)
+        if not is_nested_sequence:
+            unconstrained_parameters = [unconstrained_parameters]
 
         async def go():
             async with stan.common.HttpstanClient() as client:
-                resp = await client.post(f"/{self.model_name}/log_prob_grad", json=payload)
-                if resp.status != 200:
-                    raise RuntimeError(resp.json())
-                return resp.json()["log_prob_grad"]
+                ret = np.empty((len(unconstrained_parameters),len(unconstrained_parameters[0])))
+                for sample_idx in range(len(unconstrained_parameters)):
+                    payload = {
+                        "data": self.data,
+                        "unconstrained_parameters": list(unconstrained_parameters[sample_idx]),
+                    }
+                    resp = await client.post(f"/{self.model_name}/log_prob_grad", json=payload)
+                    if resp.status != 200:
+                        raise RuntimeError(resp.json())
+                    ret[sample_idx] = np.array(resp.json()["log_prob_grad"])
+                return ret
 
-        return asyncio.run(go())
+        ret = asyncio.run(go())
+        return ret if is_nested_sequence else ret[0]
+
+    def grad_val_log_prob(self, unconstrained_parameters: np.ndarray, adjust_transform: bool = True) -> tuple[np.ndarray,np.ndarray] | tuple[np.ndarray,float]:
+        """Calculate the gradient and value of the log posterior evaluated at
+           the unconstrained parameters.
+
+        Arguments:
+            unconstrained_parameters: A sequence of unconstrained parameters.
+
+        Returns:
+            The gradient of the log posterior evaluated at the
+            unconstrained parameters.
+
+        Notes:
+            The unconstrained parameters are passed to the log_prob_grad
+            function in stan::model.
+        """
+        is_nested_sequence = isinstance(unconstrained_parameters[0], Sequence | np.ndarray)
+        if not is_nested_sequence:
+            unconstrained_parameters = [unconstrained_parameters]
+
+        async def go():
+            async with stan.common.HttpstanClient() as client:
+                ret_val = np.empty(len(unconstrained_parameters))
+                ret_grad = np.empty((len(unconstrained_parameters), len(unconstrained_parameters[0])))
+                for sample_idx in range(len(unconstrained_parameters)):
+                    payload = {
+                        "data": self.data,
+                        "unconstrained_parameters": list(unconstrained_parameters[sample_idx]),
+                        "adjust_transform": adjust_transform
+                    }
+                    resp_val = await client.post(f"/{self.model_name}/log_prob", json=payload)
+                    if resp_val.status != 200:
+                        raise RuntimeError(resp_val.json())
+                    payload.pop("adjust_transform")
+                    resp_grad = await client.post(f"/{self.model_name}/log_prob_grad", json=payload)
+                    if resp_grad.status != 200:
+                        raise RuntimeError(resp_grad.json())
+                    ret_val[sample_idx] = resp_val.json()["log_prob"]
+                    ret_grad[sample_idx] = np.array(resp_grad.json()["log_prob_grad"])
+                return ret_grad, ret_val
+
+        ret_grad, ret_val = asyncio.run(go())
+        return (ret_grad, ret_val) if is_nested_sequence else (ret_grad[0], ret_val[0])
 
 
 def build(program_code: str, data: Data = frozendict(), random_seed: Optional[int] = None) -> Model:
